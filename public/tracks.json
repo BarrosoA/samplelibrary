@@ -1,11 +1,11 @@
 {
   "packs": [
     {
-      "id": "pack-untitled-pack-8580",
-      "name": "Vermelho",
-      "cover": "/images/custom-pack-untitled-pack-8580-1792950762419.jpg",
-      "trackCount": 4,
-      "description": "Guitar samples inspired in the emotion of fado.",
+      "id": "pack-untitled-pack-4952",
+      "name": "UNTITLED PACK",
+      "cover": "/images/custom-pack-untitled-pack-4952-1796159724453.jpg",
+      "trackCount": 2,
+      "description": "",
       "format": "WAV",
       "license": "Royalty-Free",
       "tracks": [
@@ -28,6 +28,38 @@
           },
           "format": "WAV"
         },
+        {
+          "id": "untitled-pack-4952-1-418",
+          "title": "sozinha @noluvmusic",
+          "bpm": 150,
+          "key": "Bm",
+          "instrument": "Master Sample",
+          "duration": 224,
+          "peaks": [66,81,80,63,93,85,77,93,84,72,100,78,77,83,71,86,86,80,75,70,63,72,63,7,1,0,0,32,32,36,52,46,45,49,35,2,30,48,62,64,56,79,59,11,2,33,18,25,19,20,25,18,1,29,46,60,49,42,46,52,4,0,32,40,46,45,41,42,27,41,56,38,37,49,17,0,29,39,41,45,43,39,31,43,44,42,40,42,24,0,29,7,1,8,62,26,5,0,0,0],
+          "previewUrl": "https://musicportfolio-3na.pages.dev/p/8af66c7420e5777f2bf9feaa.opus",
+          "master": {
+            "filename": "sozinha 150 Bminor @noluvmusic.wav",
+            "size": 59270584,
+            "parts": [
+              "https://musicportfolio-3na.pages.dev/m/2b9888ee080c058c7cf5baa2.0",
+              "https://musicportfolio-3na.pages.dev/m/2b9888ee080c058c7cf5baa2.1",
+              "https://musicportfolio-3na.pages.dev/m/2b9888ee080c058c7cf5baa2.2"
+            ]
+          },
+          "format": "WAV"
+        }
+      ],
+      "slug": "untitled-pack-2"
+    },
+    {
+      "id": "pack-untitled-pack-8580",
+      "name": "Vermelho",
+      "cover": "/images/custom-pack-untitled-pack-8580-1792950762419.jpg",
+      "trackCount": 3,
+      "description": "Guitar samples inspired in the emotion of fado.",
+      "format": "WAV",
+      "license": "Royalty-Free",
+      "tracks": [
         {
           "id": "untitled-pack-8580-1-691",
           "title": "holy @noluvmusic",
