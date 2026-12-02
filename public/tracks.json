@@ -4,7 +4,7 @@
       "id": "pack-untitled-pack-2290",
       "name": "trap fih",
       "cover": "/images/custom-pack-untitled-pack-2290-1796163766492.jpg",
-      "trackCount": 1,
+      "trackCount": 2,
       "description": "trap shii, money shii, dark shiiii",
       "format": "WAV",
       "license": "Royalty-Free",
@@ -25,6 +25,24 @@
               "https://musicportfolio-3na.pages.dev/m/0ecbc13c54846ec24d69cefd.0",
               "https://musicportfolio-3na.pages.dev/m/0ecbc13c54846ec24d69cefd.1",
               "https://musicportfolio-3na.pages.dev/m/0ecbc13c54846ec24d69cefd.2"
+            ]
+          },
+          "format": "WAV"
+        },
+        {
+          "id": "untitled-pack-2290-2-447",
+          "title": "sc604 sample siarbeats x noluv",
+          "bpm": 92,
+          "key": "Dm",
+          "instrument": "Master Sample",
+          "duration": 104.72,
+          "peaks": [71,46,100,55,43,83,44,85,49,41,67,48,88,45,52,80,45,89,50,35,41,41,52,50,46,41,41,43,36,39,40,41,50,35,46,39,42,45,31,54,62,39,100,55,74,64,37,85,44,56,54,41,89,43,76,63,40,89,47,37,44,43,56,42,49,39,41,44,33,42,40,44,48,32,51,41,38,46,31,31,23,34,37,25,39,34,29,38,24,39,26,38,39,27,41,34,34,38,23,12],
+          "previewUrl": "https://musicportfolio-3na.pages.dev/p/ae8e11eafc084e34d6fcb65b.opus",
+          "master": {
+            "filename": "sc604_92bpm_dmin_sample_siarbeats_x_noluv.wav",
+            "size": 18473052,
+            "parts": [
+              "https://musicportfolio-3na.pages.dev/m/1208fbc1a8911657cc611408.0"
             ]
           },
           "format": "WAV"
