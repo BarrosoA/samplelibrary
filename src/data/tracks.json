@@ -2,10 +2,10 @@
   "packs": [
     {
       "id": "pack-untitled-pack-2290",
-      "name": "trap fih",
+      "name": "ego",
       "cover": "/images/custom-pack-untitled-pack-2290-1796163766492.jpg",
       "trackCount": 2,
-      "description": "trap shii, money shii, dark shiiii",
+      "description": "dark",
       "format": "WAV",
       "license": "Royalty-Free",
       "tracks": [
@@ -48,9 +48,10 @@
           "format": "WAV"
         }
       ],
-      "slug": "trap-fih",
+      "slug": "ego",
       "oldSlugs": [
-        "untitled-pack-4"
+        "untitled-pack-4",
+        "trap-fih"
       ]
     },
     {
