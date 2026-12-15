@@ -47,5 +47,11 @@ export default defineConfig({
   resolve: {
     preserveSymlinks: true,
   },
+  server: {
+    watch: {
+      // studio manager writes tracks.json on every edit; ignoring it avoids vite hmr churn
+      ignored: ['**/src/data/tracks.json', '**/public/tracks.json'],
+    },
+  },
   plugins: [react(), catalogueDevPlugin(), clientZipWorkerPlugin()],
 });

@@ -74,18 +74,21 @@ async function migrate() {
 function rebase() {
   const { baseUrl } = media.loadEnvConfig();
   const data = manager.loadCatalogue();
-  const fix = (url) => (typeof url === 'string' ? url.replace(/^https?:\/\/[^/]+\/(?=[pm]\/[0-9a-f]{24}\.)/, `${baseUrl}/`) : url);
+  const fix = (url) => (typeof url === 'string' ? url.replace(/^https?:\/\/[^/]+\/(?=[pmc]\/[0-9a-f]{24}\.)/, `${baseUrl}/`) : url);
   let changed = 0;
-  (data.packs || []).forEach((p) =>
+  (data.packs || []).forEach((p) => {
+    const oldCover = p.cover;
+    p.cover = fix(p.cover);
+    if (p.cover !== oldCover) changed++;
     (p.tracks || []).forEach((t) => {
       const before = JSON.stringify(t);
       t.previewUrl = fix(t.previewUrl);
       if (t.master) t.master.parts = t.master.parts.map(fix);
       if (JSON.stringify(t) !== before) changed++;
-    })
-  );
+    });
+  });
   manager.saveCatalogue(data);
-  console.log(`Pointed ${changed} track(s) at ${baseUrl}`);
+  console.log(`Pointed ${changed} item(s) at ${baseUrl}`);
 }
 
 function adopt() {
@@ -97,7 +100,7 @@ function adopt() {
 
 // adds player waveforms to samples added before waveforms existed, from their local preview copy;
 // --force recalculates every one (after the waveform calculation changes)
-function peaks() {
+async function peaks() {
   const force = process.argv.includes('--force');
   const data = manager.loadCatalogue();
   const { deploy } = media.ensureMediaDir();
@@ -110,7 +113,7 @@ function peaks() {
       console.log(`  no local preview for "${track.title}", skipped`);
       continue;
     }
-    track.peaks = manager.computePeaks(file);
+    track.peaks = await manager.computePeaks(file);
     if (track.peaks) added += 1;
   }
   manager.saveCatalogue(data);
@@ -175,7 +178,7 @@ async function normalize() {
         }
 
         console.log(`Normalizing preview: ${pack.name} / ${track.title}`);
-        const newPreviewUrl = manager.encodePreviewAudio(inputPath);
+        const newPreviewUrl = await manager.encodePreviewAudio(inputPath);
         if (newPreviewUrl) {
           if (newPreviewUrl !== oldUrl && oldUrl) {
             oldPreviews.push({ previewUrl: oldUrl });
@@ -184,7 +187,7 @@ async function normalize() {
           const newRel = media.relPathFromUrl(newPreviewUrl);
           const newFile = newRel && path.join(deploy, newRel);
           if (newFile && fs.existsSync(newFile)) {
-            track.peaks = manager.computePeaks(newFile) || track.peaks;
+            track.peaks = (await manager.computePeaks(newFile)) || track.peaks;
           }
           normalized++;
         }
@@ -210,7 +213,10 @@ const commands = {
   adopt,
   peaks,
   normalize,
-  deploy: async () => console.log((await media.deploy({ catalogue: manager.loadCatalogue(), force: process.argv.includes('--force') })).message),
+  deploy: async () =>
+    console.log(
+      (await media.deploy({ catalogue: manager.loadCatalogue(), force: process.argv.includes('--force'), backgroundPrune: false })).message
+    ),
 };
 
 const cmd = commands[process.argv[2]];

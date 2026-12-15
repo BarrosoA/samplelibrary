@@ -4,18 +4,32 @@ import { postJson } from './studioUtils';
 
 export default function StudioHeader({ notify, onNewPack, onImportFolder, onPublished }) {
   const [isPublishing, setIsPublishing] = useState(false);
+  const [publishStep, setPublishStep] = useState('');
 
   const handlePublish = async () => {
     if (isPublishing) return;
     setIsPublishing(true);
+    setPublishStep('Starting...');
+
+    const poll = setInterval(() => {
+      fetch('/api/manage/publish-status')
+        .then((r) => (r.ok ? r.json() : null))
+        .then((s) => {
+          if (s && s.step) setPublishStep(s.step);
+        })
+        .catch(() => {});
+    }, 400);
+
     try {
       const data = await postJson('publish', {}, 'Failed to publish');
       if (!data.success) throw new Error(data.error || 'Failed to publish');
-      notify(data.message || 'Pushed to GitHub successfully!');
+      notify(data.message || 'Published live to Cloudflare!');
     } catch (err) {
       notify(err.message, 'error');
     } finally {
+      clearInterval(poll);
       setIsPublishing(false);
+      setPublishStep('');
       onPublished();
     }
   };
@@ -35,10 +49,10 @@ export default function StudioHeader({ notify, onNewPack, onImportFolder, onPubl
           className="studio-btn-publish"
           onClick={handlePublish}
           disabled={isPublishing}
-          title="Commit and push all changes to GitHub for live Vercel deployment"
+          title="Publish media, covers, and catalogue live to Cloudflare"
         >
           {isPublishing ? <Loader2 size={14} className="spin-icon" /> : <UploadCloud size={14} />}
-          <span>{isPublishing ? 'PUBLISHING...' : 'PUBLISH TO LIVE'}</span>
+          <span>{isPublishing ? (publishStep || 'PUBLISHING...').toUpperCase() : 'PUBLISH TO LIVE'}</span>
         </button>
 
         <button className="studio-btn-import" onClick={onNewPack} title="Create blank pack with default cover">

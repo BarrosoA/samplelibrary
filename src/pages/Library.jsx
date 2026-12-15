@@ -5,6 +5,7 @@ import PackCard from '../components/PackCard';
 import PackDetail from './PackDetail';
 import AudioPlayer from '../components/AudioPlayer';
 import defaultCatalogue from '../data/tracks.json';
+import { getMediaBaseUrl, resolveCoverUrl } from '../utils/mediaUrl';
 
 const BACKDROP_KEY = 'library-backdrop';
 const readBackdrop = () => {
@@ -53,11 +54,21 @@ export default function Library() {
   const [isPlaying, setIsPlaying] = useState(false);
 
   const fetchCatalogue = useCallback(() => {
-    fetch('/tracks.json')
-      .then((res) => {
+    const mediaBase = getMediaBaseUrl(defaultCatalogue);
+    const liveUrl = !import.meta.env.DEV && mediaBase ? `${mediaBase}/tracks.json` : null;
+
+    const loadJson = (url, opts) =>
+      fetch(url, opts).then((res) => {
         if (!res.ok) throw new Error(`HTTP error ${res.status}`);
         return res.json();
-      })
+      });
+
+    // in production, read tracks.json from cloudflare so catalogue edits go live without vercel rebuilds
+    const request = liveUrl
+      ? loadJson(liveUrl, { cache: 'no-cache' }).catch(() => loadJson('/tracks.json'))
+      : loadJson('/tracks.json', { cache: 'no-cache' });
+
+    request
       .then((json) => {
         const packs = json.packs || [];
         setData({ packs });
@@ -220,7 +231,7 @@ export default function Library() {
           {recentPack && (
             <div
               className={`pack-glow is-${backdrop} ${backdrop === 'textured' ? 'is-visible' : ''}`}
-              style={recentPack.cover ? { '--glow-cover': `url(${JSON.stringify(recentPack.cover)})` } : undefined}
+              style={recentPack.cover ? { '--glow-cover': `url(${JSON.stringify(resolveCoverUrl(recentPack.cover))})` } : undefined}
               aria-hidden="true"
             />
           )}

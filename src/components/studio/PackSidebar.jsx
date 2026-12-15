@@ -1,6 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { FolderInput, Inbox } from 'lucide-react';
 import { NEW_LOOPS_ID, setDragPill } from './studioUtils';
+import { resolveCoverUrl } from '../../utils/mediaUrl';
 
 // pack list: click to select, drag to reorder, and a drop target for samples and new loops
 export default function PackSidebar({
@@ -126,7 +127,7 @@ export default function PackSidebar({
               onDrop={(e) => handleDrop(e, pack)}
               title="Drag to rearrange pack order"
             >
-              <img src={pack.cover} alt={pack.name} className="studio-pack-thumb" />
+              <img src={resolveCoverUrl(pack.cover)} alt={pack.name} className="studio-pack-thumb" />
               <div className="studio-pack-meta">
                 <span className="studio-pack-title">{pack.name}</span>
                 <span className="studio-pack-sub">

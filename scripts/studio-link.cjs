@@ -9,8 +9,8 @@ if (process.platform !== 'win32') {
 }
 
 const KEY = 'HKCU\\Software\\Classes\\noluvstudio';
-const bat = path.resolve(__dirname, '../start-studio.bat');
-const reg = (...args) => execFileSync('reg', args, { stdio: ['ignore', 'pipe', 'pipe'] });
+const launcher = path.resolve(__dirname, 'studio-launcher.vbs');
+const reg = (...args) => execFileSync('reg', args, { stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });
 
 try {
   if (process.argv.includes('--remove')) {
@@ -20,9 +20,9 @@ try {
     reg('add', KEY, '/ve', '/d', 'URL:NO LUV Studio', '/f');
     reg('add', KEY, '/v', 'URL Protocol', '/d', '', '/f');
     // the link's own text is never passed on, so a page can't feed arguments to the script
-    reg('add', `${KEY}\\shell\\open\\command`, '/ve', '/d', `"${bat}"`, '/f');
-    console.log('Done. The STUDIO button on your site now opens Studio Manager on this PC.');
-    console.log(`It runs: ${bat}`);
+    reg('add', `${KEY}\\shell\\open\\command`, '/ve', '/d', `wscript.exe //nologo "${launcher}"`, '/f');
+    console.log('Done. The STUDIO button on your site now opens Studio Manager silently on this PC.');
+    console.log(`It runs: ${launcher}`);
     console.log('If you move the project folder, run this again.');
   }
 } catch (err) {

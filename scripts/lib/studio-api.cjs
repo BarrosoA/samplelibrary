@@ -6,6 +6,7 @@ const formidablePkg = require('formidable');
 const formidable = typeof formidablePkg === 'function' ? formidablePkg : (formidablePkg.formidable || formidablePkg.default);
 
 const AUDIO_TYPES = { '.wav': 'audio/wav', '.aif': 'audio/aiff', '.aiff': 'audio/aiff', '.flac': 'audio/flac', '.opus': 'audio/ogg' };
+const IMAGE_TYPES = { '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.webp': 'image/webp', '.gif': 'image/gif' };
 
 // watchdog tracks studio manager activity and auto-stops server when closed
 const WATCHDOG_TIMEOUT_MS = 25000;
@@ -18,12 +19,20 @@ const watchdog = global.__studioWatchdogState || (global.__studioWatchdogState =
   goodbyeTimer: null,
   timer: null,
   startTime: Date.now(),
+  activeJobs: 0,
+});
+if (typeof watchdog.activeJobs !== 'number') watchdog.activeJobs = 0;
+
+const publishState = global.__studioPublishState || (global.__studioPublishState = {
+  active: false,
+  step: '',
 });
 
 function ensureWatchdog() {
   if (watchdog.timer) return;
   watchdog.timer = setInterval(() => {
     if (process.env.STUDIO_NO_AUTO_EXIT === '1') return;
+    if (watchdog.activeJobs > 0) return;
 
     const now = Date.now();
     if (watchdog.hasConnected) {
@@ -64,6 +73,10 @@ function handleGoodbye() {
   if (!watchdog.hasConnected) return { ok: true };
   if (!watchdog.goodbyeTimer) {
     watchdog.goodbyeTimer = setTimeout(() => {
+      if (watchdog.activeJobs > 0) {
+        watchdog.goodbyeTimer = null;
+        return;
+      }
       console.log('\n[studio] studio session closed in browser; stopping server');
       process.exit(0);
     }, GOODBYE_GRACE_MS);
@@ -72,10 +85,29 @@ function handleGoodbye() {
   return { ok: true };
 }
 
+async function handlePublish() {
+  if (publishState.active) {
+    return { success: false, error: 'A publish is already in progress' };
+  }
+  publishState.active = true;
+  publishState.step = 'Starting publish...';
+  try {
+    return await manager.publishToLive({
+      onProgress: (step) => {
+        publishState.step = step;
+      },
+    });
+  } finally {
+    publishState.active = false;
+    publishState.step = '';
+  }
+}
+
 // json endpoints: each receives the parsed request body
 const ROUTES = {
   '/heartbeat': () => handleHeartbeat(),
   '/goodbye': () => handleGoodbye(),
+  '/publish-status': () => ({ ...publishState }),
   '/create-pack': (p) => manager.createBlankPack(p),
   '/update-pack': (p) => manager.updatePack(p.packId, p.updates),
   '/delete-pack': (p) => manager.deletePack(p.packId),
@@ -85,7 +117,7 @@ const ROUTES = {
   '/move-track': (p) => manager.moveTrack(p.sourcePackId, p.targetPackId, p.trackId),
   '/reorder-tracks': (p) => manager.reorderTracks(p.packId, p.trackIds),
   '/import-staging': (p) => manager.importPackFromStaging(p),
-  '/publish': () => manager.publishToGit(),
+  '/publish': () => handlePublish(),
   '/storage-stats': () => media.cloudUsage(manager.loadCatalogue()),
   '/download-stats': () => media.downloadCounts(),
   '/inbox': () => manager.listInbox(),
@@ -182,8 +214,28 @@ function servePreviewAudio(req, res) {
   res.end();
 }
 
+// serves unpublished custom pack covers from the local media store, otherwise redirects to live
+function serveCoverImage(req, res) {
+  const url = new URL(req.url, 'http://localhost').searchParams.get('url');
+  const file = media.localCoverFile(url);
+  if (file) {
+    const ext = file.slice(file.lastIndexOf('.')).toLowerCase();
+    res.setHeader('Content-Type', IMAGE_TYPES[ext] || 'application/octet-stream');
+    res.setHeader('Cache-Control', 'no-cache');
+    return fs.createReadStream(file).pipe(res);
+  }
+  if (!media.relPathFromUrl(url)) {
+    res.statusCode = 404;
+    return res.end('Not a cover from the media store');
+  }
+  res.statusCode = 302;
+  res.setHeader('Location', url);
+  res.end();
+}
+
 function handleUpload(req, res, handler) {
   const form = formidable({ multiples: true });
+  watchdog.activeJobs++;
   form.parse(req, async (err, fields, files) => {
     // formidable never deletes its temp copies, which leaked a full WAV per upload
     const cleanup = () =>
@@ -200,36 +252,54 @@ function handleUpload(req, res, handler) {
       sendJson(res, 500, { error: handleErr.message });
     } finally {
       cleanup();
+      watchdog.activeJobs = Math.max(0, watchdog.activeJobs - 1);
+      watchdog.lastHeartbeat = Date.now();
     }
   });
 }
 
-function handleJson(req, res, handler) {
+const PASSIVE_ROUTES = new Set(['/heartbeat', '/goodbye', '/publish-status']);
+
+function handleJson(req, res, handler, trackJob) {
   let body = '';
   req.on('data', (chunk) => {
     body += chunk;
   });
   req.on('end', async () => {
+    if (trackJob) watchdog.activeJobs++;
     try {
       sendJson(res, 200, await handler(JSON.parse(body || '{}')));
     } catch (err) {
       sendJson(res, 500, { error: err.message });
+    } finally {
+      if (trackJob) {
+        watchdog.activeJobs = Math.max(0, watchdog.activeJobs - 1);
+        watchdog.lastHeartbeat = Date.now();
+      }
     }
   });
 }
 
 // connect middleware for /api/manage, used by Studio Manager in the vite dev server
 function studioApi(req, res, next) {
-  const isAudio = req.method === 'GET' && (req.url.startsWith('/inbox-audio?') || req.url.startsWith('/preview-audio?'));
-  if (req.method !== 'POST' && !isAudio) return next();
+  const isMedia =
+    req.method === 'GET' &&
+    (req.url.startsWith('/inbox-audio?') || req.url.startsWith('/preview-audio?') || req.url.startsWith('/cover-image?'));
+  const isStatus = req.method === 'GET' && req.url === '/publish-status';
+  if (req.method !== 'POST' && !isMedia && !isStatus) return next();
 
   if (!isFromThisComputer(req)) {
     return sendJson(res, 403, { error: 'Studio Manager only accepts requests from this computer' });
   }
 
-  if (isAudio) return req.url.startsWith('/preview-audio?') ? servePreviewAudio(req, res) : serveLoopAudio(req, res);
+  if (isStatus) return sendJson(res, 200, { ...publishState });
+  if (isMedia) {
+    if (req.url.startsWith('/preview-audio?')) return servePreviewAudio(req, res);
+    if (req.url.startsWith('/cover-image?')) return serveCoverImage(req, res);
+    return serveLoopAudio(req, res);
+  }
   if (UPLOAD_ROUTES[req.url]) return handleUpload(req, res, UPLOAD_ROUTES[req.url]);
-  if (ROUTES[req.url]) return handleJson(req, res, ROUTES[req.url]);
+  if (ROUTES[req.url]) return handleJson(req, res, ROUTES[req.url], !PASSIVE_ROUTES.has(req.url));
   sendJson(res, 404, { error: 'Endpoint not found' });
 }
 

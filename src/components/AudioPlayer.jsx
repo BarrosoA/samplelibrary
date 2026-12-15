@@ -2,6 +2,7 @@ import React, { useState, useRef, useEffect, useMemo } from 'react';
 import { Play, Volume2, VolumeX, Download, SkipBack, SkipForward, Loader2, Check } from 'lucide-react';
 import PauseIcon from './PauseIcon';
 import { canDownloadTrack, downloadTrack } from '../utils/download';
+import { resolveCoverUrl } from '../utils/mediaUrl';
 
 // at least this many pixels per bar (bar + gap), so narrow screens get fewer, merged bars
 const WAVE_BAR_PITCH = 3;
@@ -231,7 +232,7 @@ export default function AudioPlayer({
         <div className="player-left">
           {currentPack?.cover && (
             <img
-              src={currentPack.cover}
+              src={resolveCoverUrl(currentPack.cover)}
               alt={currentPack.name || 'Album cover'}
               className="player-cover-thumb"
             />

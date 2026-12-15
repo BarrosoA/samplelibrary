@@ -57,7 +57,7 @@ async function main() {
   });
 
   console.log('\nSaving the token and chat on Cloudflare (as encrypted secrets)...');
-  media.ensureProject();
+  await media.ensureProject();
   media.setPagesSecret('TELEGRAM_BOT_TOKEN', token);
   media.setPagesSecret('TELEGRAM_CHAT_ID', String(chat.id));
   media.markTelegramSetUp(chat.id);

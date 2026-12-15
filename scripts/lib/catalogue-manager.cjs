@@ -1,8 +1,12 @@
 const fs = require('fs');
 const path = require('path');
 const os = require('os');
-const { execSync, execFileSync } = require('child_process');
+const { execFile } = require('child_process');
+const { promisify } = require('util');
 const media = require('./media-store.cjs');
+
+const execFileAsync = promisify(execFile);
+const EXEC_OPTS = { windowsHide: true };
 
 const PUBLIC_TRACKS_PATH = path.resolve(__dirname, '../../public/tracks.json');
 const SRC_TRACKS_PATH = path.resolve(__dirname, '../../src/data/tracks.json');
@@ -152,7 +156,7 @@ function deletePack(packId) {
   const [pack] = data.packs.splice(packIndex, 1);
   media.retireTracks(pack.tracks || [], data);
 
-  // delete cover if custom
+  // delete cover if custom (legacy local file or cloudflare media store)
   if (pack.cover && pack.cover.startsWith('/images/custom-')) {
     const coverFile = path.join(IMAGES_DIR, path.basename(pack.cover));
     if (fs.existsSync(coverFile)) {
@@ -160,6 +164,8 @@ function deletePack(packId) {
         fs.unlinkSync(coverFile);
       } catch (e) {}
     }
+  } else if (pack.cover) {
+    media.retireCover(pack.cover, data);
   }
 
   saveCatalogue(data);
@@ -211,11 +217,12 @@ function parseAudioMetadataFromFilename(filename) {
   return { title, bpm: bpm || 130, key: key || '-', hasBpm: Boolean(bpm), hasKey: Boolean(key) };
 }
 
-function probeDuration(filePath) {
+async function probeDuration(filePath) {
   try {
-    const stdout = execSync(
-      `ffprobe -v error -show_entries format=duration -of default=noprint_wrappers=1:nokey=1 "${filePath}"`,
-      { encoding: 'utf8' }
+    const { stdout } = await execFileAsync(
+      'ffprobe',
+      ['-v', 'error', '-show_entries', 'format=duration', '-of', 'default=noprint_wrappers=1:nokey=1', filePath],
+      { ...EXEC_OPTS, encoding: 'utf8' }
     );
     const sec = parseFloat(stdout.trim());
     return isNaN(sec) ? 10.0 : Math.round(sec * 100) / 100;
@@ -225,18 +232,20 @@ function probeDuration(filePath) {
 }
 
 // loudness-normalize preview to -14 LUFS so quiet samples are audible; master WAV left untouched
-function encodePreviewAudio(inputFilePath) {
-  const outPath = path.join(os.tmpdir(), `preview-${process.pid}-${Date.now()}.opus`);
+async function encodePreviewAudio(inputFilePath) {
+  const outPath = path.join(os.tmpdir(), `preview-${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2, 6)}.opus`);
   try {
     try {
-      execSync(
-        `ffmpeg -y -i "${inputFilePath}" -af "loudnorm=I=-14:TP=-1.0:LRA=11" -c:a libopus -b:a 128k -vbr on "${outPath}"`,
-        { stdio: 'pipe' }
+      await execFileAsync(
+        'ffmpeg',
+        ['-y', '-i', inputFilePath, '-af', 'loudnorm=I=-14:TP=-1.0:LRA=11', '-c:a', 'libopus', '-b:a', '128k', '-vbr', 'on', outPath],
+        EXEC_OPTS
       );
     } catch {
-      execSync(
-        `ffmpeg -y -i "${inputFilePath}" -c:a libopus -b:a 128k -vbr on "${outPath}"`,
-        { stdio: 'pipe' }
+      await execFileAsync(
+        'ffmpeg',
+        ['-y', '-i', inputFilePath, '-c:a', 'libopus', '-b:a', '128k', '-vbr', 'on', outPath],
+        EXEC_OPTS
       );
     }
     return media.addPreview(outPath);
@@ -254,7 +263,7 @@ function isVideoFile(filePath) {
 }
 
 // convert video clip to square animated webp for pack cover
-function convertVideoToCoverWebp(inputPath, options = {}) {
+async function convertVideoToCoverWebp(inputPath, options = {}) {
   const startTime = Math.max(0, parseFloat(options.startTime) || 0);
   const duration = Math.min(10, Math.max(0.5, parseFloat(options.duration) || 4));
   const fps = Math.min(30, Math.max(10, parseInt(options.fps, 10) || 15));
@@ -265,7 +274,7 @@ function convertVideoToCoverWebp(inputPath, options = {}) {
   const filter = `crop=min(iw\\,ih):min(iw\\,ih),scale=${size}:${size},fps=${fps}`;
 
   try {
-    execFileSync(
+    await execFileAsync(
       'ffmpeg',
       [
         '-y',
@@ -290,7 +299,7 @@ function convertVideoToCoverWebp(inputPath, options = {}) {
         '-an',
         outPath,
       ],
-      { stdio: 'pipe' }
+      EXEC_OPTS
     );
     return outPath;
   } catch (err) {
@@ -303,13 +312,14 @@ const PEAK_COUNT = 100;
 
 // waveform for the player: PEAK_COUNT bar heights from 0 to 100, loudest bar = 100.
 // average loudness (RMS) per bar follows the music's shape; single peaks made it spiky
-function computePeaks(audioPath) {
+async function computePeaks(audioPath) {
   try {
     // mono 16-bit at a low rate is plenty for bar heights and keeps a long file to a few MB
-    const raw = execSync(`ffmpeg -v error -i "${audioPath}" -ac 1 -ar 4000 -f s16le -`, {
-      maxBuffer: 256 * 1024 * 1024,
-      stdio: ['ignore', 'pipe', 'pipe'],
-    });
+    const { stdout: raw } = await execFileAsync(
+      'ffmpeg',
+      ['-v', 'error', '-i', audioPath, '-ac', '1', '-ar', '4000', '-f', 's16le', '-'],
+      { ...EXEC_OPTS, encoding: 'buffer', maxBuffer: 256 * 1024 * 1024 }
+    );
     const samples = new Int16Array(raw.buffer, raw.byteOffset, Math.floor(raw.length / 2));
     if (samples.length === 0) return null;
 
@@ -331,17 +341,22 @@ function computePeaks(audioPath) {
   }
 }
 
-function buildTrack({ id, audioPath, originalName, sourcePath }) {
+async function buildTrack({ id, audioPath, originalName, sourcePath }) {
   const meta = parseAudioMetadataFromFilename(originalName);
+  const [duration, peaks, previewUrl] = await Promise.all([
+    probeDuration(audioPath),
+    computePeaks(audioPath),
+    encodePreviewAudio(audioPath),
+  ]);
   return {
     id,
     title: meta.title,
     bpm: meta.bpm,
     key: meta.key,
     instrument: 'Master Sample',
-    duration: probeDuration(audioPath),
-    peaks: computePeaks(audioPath),
-    previewUrl: encodePreviewAudio(audioPath),
+    duration,
+    peaks,
+    previewUrl,
     master: media.addMaster(audioPath, originalName, sourcePath),
     format: (path.extname(originalName).replace('.', '') || 'WAV').toUpperCase(),
   };
@@ -415,14 +430,14 @@ function listInbox() {
   return { enabled: true, items };
 }
 
-function addTrackFromFile(packId, filePath) {
+async function addTrackFromFile(packId, filePath) {
   const source = resolveLoopFile(filePath);
   const data = loadCatalogue();
   const pack = (data.packs || []).find((p) => p.id === packId);
   if (!pack) throw new Error(`pack ${packId} not found`);
   if (!pack.tracks) pack.tracks = [];
 
-  const track = buildTrack({
+  const track = await buildTrack({
     id: `${pack.id.replace(/^pack-/, '')}-${pack.tracks.length + 1}-${Date.now().toString().slice(-3)}`,
     audioPath: source,
     originalName: path.basename(source),
@@ -434,7 +449,7 @@ function addTrackFromFile(packId, filePath) {
 }
 
 // swaps in a re-exported version of a loop that is already in the library, keeping its place and id
-function updateTrackFromFile(filePath) {
+async function updateTrackFromFile(filePath) {
   const source = resolveLoopFile(filePath);
   const entry = Object.entries(media.readSources()).find(([, s]) => path.resolve(s.path).toLowerCase() === source.toLowerCase());
   if (!entry) throw new Error('No library sample uses this file');
@@ -444,10 +459,12 @@ function updateTrackFromFile(filePath) {
   const targets = (data.packs || []).flatMap((p) => (p.tracks || []).filter((t) => media.masterKey(t.master) === oldKey));
   if (targets.length === 0) throw new Error('No library sample uses this file');
 
-  const previewUrl = encodePreviewAudio(source);
+  const [previewUrl, duration, peaks] = await Promise.all([
+    encodePreviewAudio(source),
+    probeDuration(source),
+    computePeaks(source),
+  ]);
   const master = media.addMaster(source, path.basename(source), source);
-  const duration = probeDuration(source);
-  const peaks = computePeaks(source);
   const before = targets.map((t) => ({ ...t }));
   targets.forEach((t) => Object.assign(t, { previewUrl, master, duration, peaks }));
   saveCatalogue(data);
@@ -478,20 +495,14 @@ async function importPackFromStaging({ folderPath, packName, description }) {
   let coverPath = '/images/pack-cover.jpg';
   if (coverFile) {
     const ext = path.extname(coverFile).toLowerCase();
-    const destName = `custom-${slug}${ext}`;
-    const destPath = path.join(IMAGES_DIR, destName);
-    fs.copyFileSync(path.join(folderPath, coverFile), destPath);
-    coverPath = `/images/${destName}`;
+    coverPath = media.addCover(path.join(folderPath, coverFile), ext);
   } else {
     // fallback check for video cover in folder
     const videoCoverFile = files.find((f) => isVideoFile(f));
     if (videoCoverFile) {
-      const destName = `custom-${slug}.webp`;
-      const destPath = path.join(IMAGES_DIR, destName);
-      const converted = convertVideoToCoverWebp(path.join(folderPath, videoCoverFile), { duration: 4, fps: 15 });
+      const converted = await convertVideoToCoverWebp(path.join(folderPath, videoCoverFile), { duration: 4, fps: 15 });
       try {
-        fs.copyFileSync(converted, destPath);
-        coverPath = `/images/${destName}`;
+        coverPath = media.addCover(converted, '.webp');
       } finally {
         if (fs.existsSync(converted)) fs.rmSync(converted, { force: true });
       }
@@ -508,14 +519,18 @@ async function importPackFromStaging({ folderPath, packName, description }) {
     throw new Error(`no audio files found in ${folderPath}`);
   }
 
-  const tracks = audioFiles.map((file, index) =>
-    buildTrack({
-      id: `${slug}-${index + 1}`,
-      audioPath: path.join(folderPath, file),
-      originalName: file,
-      sourcePath: path.join(folderPath, file),
-    })
-  );
+  const tracks = [];
+  for (let index = 0; index < audioFiles.length; index++) {
+    const file = audioFiles[index];
+    tracks.push(
+      await buildTrack({
+        id: `${slug}-${index + 1}`,
+        audioPath: path.join(folderPath, file),
+        originalName: file,
+        sourcePath: path.join(folderPath, file),
+      })
+    );
+  }
 
   const newPack = {
     id: `pack-${slug}`,
@@ -602,7 +617,7 @@ function createBlankPack({ name = 'UNTITLED PACK' } = {}) {
   return { success: true, pack: newPack };
 }
 
-function updatePackCover(packId, tempFilePath, originalFilename, options = {}) {
+async function updatePackCover(packId, tempFilePath, originalFilename, options = {}) {
   const data = loadCatalogue();
   const pack = (data.packs || []).find((p) => p.id === packId);
   if (!pack) throw new Error(`pack ${packId} not found`);
@@ -615,15 +630,13 @@ function updatePackCover(packId, tempFilePath, originalFilename, options = {}) {
   let convertedTempPath = null;
 
   if (isVideo) {
-    convertedTempPath = convertVideoToCoverWebp(tempFilePath, options);
+    convertedTempPath = await convertVideoToCoverWebp(tempFilePath, options);
     finalTempPath = convertedTempPath;
   }
 
-  const destName = `custom-${pack.id}-${Date.now()}${finalExt}`;
-  const destPath = path.join(IMAGES_DIR, destName);
-
+  let newCoverUrl;
   try {
-    fs.copyFileSync(finalTempPath, destPath);
+    newCoverUrl = media.addCover(finalTempPath, finalExt);
   } finally {
     if (convertedTempPath && fs.existsSync(convertedTempPath)) {
       try {
@@ -632,18 +645,24 @@ function updatePackCover(packId, tempFilePath, originalFilename, options = {}) {
     }
   }
 
+  const previousCover = pack.cover;
+  pack.cover = newCoverUrl;
+  saveCatalogue(data);
+
   // remove previous custom cover if present
-  if (pack.cover && pack.cover.startsWith('/images/custom-')) {
-    const oldCoverFile = path.join(IMAGES_DIR, path.basename(pack.cover));
-    if (fs.existsSync(oldCoverFile)) {
-      try {
-        fs.unlinkSync(oldCoverFile);
-      } catch (e) {}
+  if (previousCover && previousCover !== newCoverUrl) {
+    if (previousCover.startsWith('/images/custom-')) {
+      const oldCoverFile = path.join(IMAGES_DIR, path.basename(previousCover));
+      if (fs.existsSync(oldCoverFile)) {
+        try {
+          fs.unlinkSync(oldCoverFile);
+        } catch (e) {}
+      }
+    } else {
+      media.retireCover(previousCover, data);
     }
   }
 
-  pack.cover = `/images/${destName}`;
-  saveCatalogue(data);
   return { success: true, cover: pack.cover, pack };
 }
 
@@ -658,7 +677,7 @@ async function addTracksToPack(packId, files) {
   for (const file of files) {
     const originalName = file.originalFilename || path.basename(file.filepath || file.path);
     const trackIndex = pack.tracks.length + 1;
-    const newTrack = buildTrack({
+    const newTrack = await buildTrack({
       id: `${pack.id.replace(/^pack-/, '')}-${trackIndex}-${Date.now().toString().slice(-3)}`,
       audioPath: file.filepath || file.path,
       originalName,
@@ -671,32 +690,40 @@ async function addTracksToPack(packId, files) {
   return { success: true, tracks: addedTracks, pack };
 }
 
-async function publishToGit() {
+// publishes media, covers, and tracks.json directly to Cloudflare Pages without git/vercel
+async function publishToLive({ onProgress } = {}) {
+  try {
+    const mediaResult = await media.deploy({ catalogue: loadCatalogue(), onProgress });
+    return { success: true, message: mediaResult.message };
+  } catch (err) {
+    console.error('[Publish Error]:', err.message);
+    return { success: false, error: err.message };
+  }
+}
+
+async function publishToGit({ onProgress } = {}) {
   try {
     const projectRoot = path.resolve(__dirname, '../..');
+    const git = (...args) => execFileAsync('git', args, { cwd: projectRoot, encoding: 'utf8', ...EXEC_OPTS });
 
-    // media must be live before the catalogue that points at it
-    const mediaResult = await media.deploy({ catalogue: loadCatalogue() });
+    const mediaResult = await media.deploy({ catalogue: loadCatalogue(), onProgress });
 
-    const statusBefore = execSync('git status --porcelain', { cwd: projectRoot, encoding: 'utf8' }).trim();
-    if (!statusBefore) {
+    if (typeof onProgress === 'function') onProgress('Pushing catalogue to GitHub...');
+    await git('add', 'public/tracks.json', 'src/data/tracks.json', 'public/images');
+    const { stdout: staged } = await git('diff', '--cached', '--name-only');
+    if (!staged.trim()) {
       return { success: true, message: `${mediaResult.message} Catalogue already up to date on GitHub.` };
     }
 
-    execSync('git add -A', { cwd: projectRoot });
-    const statusStaged = execSync('git status --porcelain', { cwd: projectRoot, encoding: 'utf8' }).trim();
-    if (!statusStaged) {
-      return { success: true, message: 'No file changes detected to commit.' };
-    }
-
     const timestamp = new Date().toISOString().replace('T', ' ').slice(0, 19);
-    execSync(`git commit -m "update catalogue [studio manager] ${timestamp}"`, { cwd: projectRoot });
-    const currentBranch = execSync('git rev-parse --abbrev-ref HEAD', { cwd: projectRoot, encoding: 'utf8' }).trim() || 'main';
-    execSync(`git push origin ${currentBranch}`, { cwd: projectRoot });
+    await git('commit', '-m', `update catalogue [studio manager] ${timestamp}`);
+    const { stdout: branchOut } = await git('rev-parse', '--abbrev-ref', 'HEAD');
+    const currentBranch = branchOut.trim() || 'main';
+    await git('push', 'origin', currentBranch);
 
     return {
       success: true,
-      message: `${mediaResult.message} Catalogue pushed to GitHub. Vercel will deploy your live updates in ~60 seconds.`,
+      message: `${mediaResult.message} Catalogue pushed to GitHub.`,
     };
   } catch (err) {
     console.error('[Git Publish Error]:', err.message);
@@ -729,6 +756,7 @@ module.exports = {
   encodePreviewAudio,
   convertVideoToCoverWebp,
   isVideoFile,
+  publishToLive,
   publishToGit,
 };
 

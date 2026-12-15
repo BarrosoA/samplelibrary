@@ -3,6 +3,7 @@ import { ArrowLeft, Play, Download, FolderArchive, Loader2, Check } from 'lucide
 import PauseIcon from '../components/PauseIcon';
 import { canDownloadTrack, downloadPack, downloadTrack } from '../utils/download';
 import { getCoverColor } from '../utils/coverColor';
+import { resolveCoverUrl } from '../utils/mediaUrl';
 import FadeImage from '../components/FadeImage';
 
 const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -34,16 +35,18 @@ export default function PackDetail({
   const [internalBackdrop] = useState(readBackdrop);
   const backdrop = parentBackdrop ?? internalBackdrop;
 
+  const coverUrl = resolveCoverUrl(pack.cover);
+
   useEffect(() => {
     let cancelled = false;
     setGlowColor(null);
-    getCoverColor(pack.cover).then((color) => {
+    getCoverColor(coverUrl).then((color) => {
       if (!cancelled) setGlowColor(color);
     });
     return () => {
       cancelled = true;
     };
-  }, [pack.cover]);
+  }, [coverUrl]);
 
   const clearTrackState = (trackId) =>
     setDownloadStates((prev) => {
@@ -105,7 +108,7 @@ export default function PackDetail({
       <div
         className={`pack-glow is-${backdrop} ${glowColor ? 'is-visible' : ''}`}
         style={{
-          ...(pack.cover && { '--glow-cover': `url(${JSON.stringify(pack.cover)})` }),
+          ...(coverUrl && { '--glow-cover': `url(${JSON.stringify(coverUrl)})` }),
           ...(glowColor && { '--glow-rgb': glowColor.join(', ') }),
         }}
         aria-hidden="true"
@@ -121,7 +124,7 @@ export default function PackDetail({
       {/* album hero banner */}
       <section className="album-hero">
         <div className="album-hero-cover-wrap">
-          <FadeImage src={pack.cover} alt={pack.name} className="album-hero-cover" />
+          <FadeImage src={coverUrl} alt={pack.name} className="album-hero-cover" />
         </div>
 
         <div className="album-hero-content">

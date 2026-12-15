@@ -1,7 +1,10 @@
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
-const { execSync, exec } = require('child_process');
+const { execFile, execSync } = require('child_process');
+const { promisify } = require('util');
+
+const execFileAsync = promisify(execFile);
 
 const PROJECT_ROOT = path.resolve(__dirname, '../..');
 const ENV_LOCAL_PATH = path.join(PROJECT_ROOT, '.env.local');
@@ -44,6 +47,7 @@ function dirs() {
     sources: path.join(mediaRoot, 'sources.json'),
     inbox: path.join(mediaRoot, 'inbox.json'),
     telegram: path.join(mediaRoot, 'telegram.json'),
+    cfCache: path.join(mediaRoot, 'cf-cache.json'),
   };
 }
 
@@ -65,6 +69,10 @@ const HEADERS_FILE = `/*
   X-Robots-Tag: noindex, nofollow, noarchive, noai, noimageai
   Cache-Control: public, max-age=31536000, immutable
 
+/tracks.json
+  Access-Control-Allow-Origin: *
+  Cache-Control: public, max-age=0, must-revalidate
+
 /robots.txt
   Cache-Control: public, max-age=3600
 `;
@@ -75,7 +83,7 @@ Disallow: /
 
 function ensureMediaDir() {
   const d = dirs();
-  for (const sub of [d.deploy, path.join(d.deploy, 'p'), path.join(d.deploy, 'm'), d.removed]) {
+  for (const sub of [d.deploy, path.join(d.deploy, 'p'), path.join(d.deploy, 'm'), path.join(d.deploy, 'c'), d.removed]) {
     fs.mkdirSync(sub, { recursive: true });
   }
   fs.writeFileSync(path.join(d.deploy, '_headers'), HEADERS_FILE);
@@ -117,6 +125,14 @@ function relPathFromUrl(url) {
 function localPreviewFile(url) {
   const rel = relPathFromUrl(url);
   if (!rel || !/^p\/[0-9a-f]{24}\.opus$/.test(rel)) return null;
+  const file = path.join(dirs().deploy, rel);
+  return fs.existsSync(file) ? file : null;
+}
+
+// the deploy folder's copy of a custom pack cover, which exists before it has been published
+function localCoverFile(url) {
+  const rel = relPathFromUrl(url);
+  if (!rel || !/^c\/[0-9a-f]{24}\.[a-z0-9]+$/i.test(rel)) return null;
   const file = path.join(dirs().deploy, rel);
   return fs.existsSync(file) ? file : null;
 }
@@ -167,6 +183,28 @@ function addPreview(localOpusPath) {
   const dest = path.join(d.deploy, rel);
   if (!fs.existsSync(dest)) fs.copyFileSync(localOpusPath, dest);
   return urlFor(rel);
+}
+
+function addCover(localImagePath, ext = '.png') {
+  const d = ensureMediaDir();
+  const cleanExt = (ext && ext.startsWith('.') ? ext : `.${ext || 'png'}`).toLowerCase();
+  const rel = `c/${hashFile(localImagePath)}${cleanExt}`;
+  const dest = path.join(d.deploy, rel);
+  if (!fs.existsSync(dest)) fs.copyFileSync(localImagePath, dest);
+  return urlFor(rel);
+}
+
+function retireCover(coverUrl, catalogue) {
+  const rel = relPathFromUrl(coverUrl);
+  if (!rel || !rel.startsWith('c/')) return;
+  const stillUsed = (catalogue.packs || []).some((p) => p.cover === coverUrl);
+  if (stillUsed) return;
+  const d = dirs();
+  const src = path.join(d.deploy, rel);
+  if (!fs.existsSync(src)) return;
+  const dest = path.join(d.removed, rel);
+  fs.mkdirSync(path.dirname(dest), { recursive: true });
+  fs.renameSync(src, dest);
 }
 
 function writeParts(sourcePath, key, size, destDir) {
@@ -403,6 +441,10 @@ async function buildStaging(catalogue) {
   fs.mkdirSync(path.join(d.staging, 'meta'), { recursive: true });
   writeJson(path.join(d.staging, 'meta/names.json'), counterNames(catalogue));
   writeJson(path.join(d.staging, '_routes.json'), { version: 1, include: ['/api/*'], exclude: [] });
+  // publish tracks.json alongside media so catalogue edits go live without git/vercel
+  const formattedTracks =
+    JSON.stringify(catalogue, null, 2).replace(/"peaks": \[[\d,\s]*\]/g, (m) => m.replace(/\s+/g, '').replace(':', ': ')) + '\n';
+  fs.writeFileSync(path.join(d.staging, 'tracks.json'), formattedTracks, 'utf8');
   return { staging: d.staging, recovered };
 }
 
@@ -425,36 +467,56 @@ function wranglerOptions(cwd) {
   for (const k of ['CLOUDFLARE_API_TOKEN', 'CLOUDFLARE_ACCOUNT_ID']) {
     if (env[k]) childEnv[k] = env[k];
   }
-  return { cwd, env: childEnv, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 };
+  return { cwd, env: childEnv, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024, windowsHide: true };
 }
 
 function wrangler(args, cwd = PROJECT_ROOT) {
   return execSync(`node "${WRANGLER_BIN}" ${args}`, { ...wranglerOptions(cwd), stdio: ['ignore', 'pipe', 'pipe'] });
 }
 
-// for reads from the dev server, which would otherwise freeze while wrangler talks to cloudflare
-function wranglerAsync(args) {
-  return new Promise((resolve, reject) => {
-    exec(`node "${WRANGLER_BIN}" ${args}`, wranglerOptions(PROJECT_ROOT), (err, stdout, stderr) => {
-      if (err) reject(Object.assign(err, { stderr }));
-      else resolve(stdout);
-    });
-  });
+// non-blocking wrangler invocation with no shell window
+async function wranglerAsync(args, cwd = PROJECT_ROOT) {
+  const argv = Array.isArray(args) ? args : args.match(/(?:[^\s"]+|"[^"]*")+/g).map((s) => s.replace(/^"|"$/g, ''));
+  const { stdout } = await execFileAsync(process.execPath, [WRANGLER_BIN, ...argv], wranglerOptions(cwd));
+  return stdout;
 }
 
-function ensureProject() {
+function readCfCache() {
+  const { projectName } = loadEnvConfig();
+  const all = readJson(dirs().cfCache, {});
+  return all[projectName] || {};
+}
+
+function writeCfCache(entry) {
+  const { projectName } = loadEnvConfig();
+  const all = readJson(dirs().cfCache, {});
+  all[projectName] = { ...(all[projectName] || {}), ...entry };
+  writeJson(dirs().cfCache, all);
+}
+
+function clearCfCache() {
+  const { projectName } = loadEnvConfig();
+  const all = readJson(dirs().cfCache, {});
+  delete all[projectName];
+  writeJson(dirs().cfCache, all);
+}
+
+async function ensureProject({ forceCheck = false } = {}) {
   const { projectName, baseUrl } = loadEnvConfig();
+  const cache = readCfCache();
+  if (!forceCheck && cache.projectVerified && cache.baseUrl === baseUrl) return;
+
   let projects;
   try {
-    projects = JSON.parse(wrangler('pages project list --json'));
+    projects = JSON.parse(await wranglerAsync(['pages', 'project', 'list', '--json']));
   } catch (err) {
     throw new Error(`Could not reach Cloudflare. Run "npx wrangler login" once, then try again. (${(err.stderr || err.message).trim().split('\n').pop()})`);
   }
   let project = projects.find((p) => (p['Project Name'] || p.name) === projectName);
   if (!project) {
     // --force keeps it a classic Pages project; newer wrangler otherwise tries to create a Worker and fails on a plain folder
-    wrangler(`pages project create ${projectName} --production-branch=main --force`);
-    projects = JSON.parse(wrangler('pages project list --json'));
+    await wranglerAsync(['pages', 'project', 'create', projectName, '--production-branch=main', '--force']);
+    projects = JSON.parse(await wranglerAsync(['pages', 'project', 'list', '--json']));
     project = projects.find((p) => (p['Project Name'] || p.name) === projectName);
   }
   const domains = String((project && (project['Project Domains'] || project.domains)) || '');
@@ -462,6 +524,7 @@ function ensureProject() {
   if (domains && !domains.includes(host)) {
     throw new Error(`Cloudflare project "${projectName}" is served at ${domains}, but MEDIA_BASE_URL is ${baseUrl}. Set MEDIA_BASE_URL in .env.local to the right address and run "npm run media:rebase".`);
   }
+  writeCfCache({ projectVerified: true, baseUrl });
 }
 
 const AGE_UNITS = { second: 1 / 86400, minute: 1 / 1440, hour: 1 / 24, day: 1, week: 7, month: 30, year: 365 };
@@ -483,11 +546,11 @@ function keepSettings() {
 }
 
 // old deployments keep serving retired files at their own URLs, so prune ones that are both old and not recent
-function pruneDeployments() {
+async function pruneDeployments() {
   const { projectName } = loadEnvConfig();
   const { keepCount, keepDays } = keepSettings();
 
-  const deployments = JSON.parse(wrangler(`pages deployment list --project-name=${projectName} --json`))
+  const deployments = JSON.parse(await wranglerAsync(['pages', 'deployment', 'list', `--project-name=${projectName}`, '--json']))
     .map((dep) => ({ id: dep.Id, ageDays: parseAgeDays(dep.Status) }))
     .filter((dep) => dep.id)
     .sort((a, b) => a.ageDays - b.ageDays);
@@ -497,7 +560,7 @@ function pruneDeployments() {
   for (const dep of doomed) {
     try {
       // no --force: cloudflare refuses to delete a deployment that is still live
-      wrangler(`pages deployment delete ${dep.id} --project-name=${projectName}`);
+      await wranglerAsync(['pages', 'deployment', 'delete', dep.id, `--project-name=${projectName}`]);
       removed++;
     } catch (err) {
       console.warn(`[media] kept deployment ${dep.id}: ${(err.stderr || err.message).trim().split('\n').pop()}`);
@@ -506,12 +569,13 @@ function pruneDeployments() {
   return { removed, kept: deployments.length - removed, keepCount, keepDays };
 }
 
-// a changed counter has to be uploaded even when no media changed
+// a changed counter or catalogue has to be uploaded even when no audio changed
 function deploySnapshot(catalogue) {
   const d = dirs();
   return [
     ...listDeployFiles(d.deploy),
     ...catalogueMasters(catalogue).map((m) => `master:${m.key}:${m.size}`),
+    `catalogue:${crypto.createHash('sha256').update(JSON.stringify(catalogue)).digest('hex').slice(0, 24)}`,
     `counter:${hashFile(COUNTER_SOURCE)}`,
     `counter:names:${crypto.createHash('sha256').update(JSON.stringify(counterNames(catalogue))).digest('hex').slice(0, 24)}`,
     // pages secrets only reach the counter on the next deployment
@@ -526,7 +590,7 @@ function measureSnapshot(snapshot, sizeByKey) {
   const stored = new Set();
   let files = 0;
   let bytes = 0;
-  for (const entry of snapshot.filter((e) => !e.startsWith('master:') && !e.startsWith('counter:'))) {
+  for (const entry of snapshot.filter((e) => !e.startsWith('master:') && !e.startsWith('counter:') && !e.startsWith('catalogue:'))) {
     const idx = entry.lastIndexOf(':');
     stored.add(entry.slice(0, idx));
     files += 1;
@@ -569,7 +633,10 @@ function cloudUsage(catalogue) {
   };
 }
 
-async function deploy({ catalogue, force = false }) {
+async function deploy({ catalogue, force = false, onProgress, backgroundPrune = true }) {
+  const report = (step) => {
+    if (typeof onProgress === 'function') onProgress(step);
+  };
   const d = ensureMediaDir();
   const { projectName } = loadEnvConfig();
   const snapshot = deploySnapshot(catalogue);
@@ -578,54 +645,89 @@ async function deploy({ catalogue, force = false }) {
   let message;
   let deployed = false;
   if (!force && JSON.stringify(snapshot) === JSON.stringify(previous)) {
+    report('Checking originals...');
     // still catch originals that were deleted or edited since the last upload
     const { problems } = checkSources(catalogue);
     const { recovered, remaining } = problems.length ? await recoverMissingSources(problems) : { recovered: [], remaining: [] };
     if (recovered.length) writeJson(d.state, deploySnapshot(catalogue));
-    message = 'Media already up to date on Cloudflare.';
+    message = 'Everything is already live on Cloudflare.';
     if (recovered.length) message = `Recovered ${recovered.length} missing master(s) from Cloudflare. ${message}`;
     if (remaining.length) message += ` Warning: ${describeProblems(remaining)}`;
   } else {
+    report('Staging media & catalogue...');
     const { staging, recovered } = await buildStaging(catalogue);
     try {
-      ensureProject();
-      writePagesConfig(ensureCounterDb());
-      wrangler(`pages deploy staging --project-name=${projectName} --branch=main --commit-dirty=true`, d.root);
+      const runUpload = async (forceCheck) => {
+        report(forceCheck ? 'Verifying Cloudflare project...' : 'Preparing Cloudflare deploy...');
+        await ensureProject({ forceCheck });
+        const db = await ensureCounterDb({ forceCheck });
+        writePagesConfig(db);
+        report('Uploading to Cloudflare...');
+        await wranglerAsync(['pages', 'deploy', 'staging', `--project-name=${projectName}`, '--branch=main', '--commit-dirty=true'], d.root);
+      };
+      try {
+        await runUpload(false);
+      } catch (firstErr) {
+        // retry once with fresh project/db lookup in case cached ids went stale
+        clearCfCache();
+        await runUpload(true).catch(() => {
+          throw firstErr;
+        });
+      }
     } finally {
       fs.rmSync(staging, { recursive: true, force: true });
     }
     writeJson(d.state, recovered.length ? deploySnapshot(catalogue) : snapshot);
     deployed = true;
     message = recovered.length
-      ? `Recovered ${recovered.length} missing master(s) from Cloudflare. Uploaded media to Cloudflare Pages.`
-      : 'Uploaded media to Cloudflare Pages.';
+      ? `Recovered ${recovered.length} missing master(s) from Cloudflare. Published live to Cloudflare.`
+      : 'Published live to Cloudflare.';
   }
 
-  try {
-    const pruned = pruneDeployments();
-    if (pruned.removed) message += ` Removed ${pruned.removed} old snapshot(s).`;
-  } catch (err) {
-    console.warn(`[media] snapshot cleanup skipped: ${err.message.split('\n')[0]}`);
+  if (backgroundPrune) {
+    // prune old snapshots asynchronously so publish returns immediately
+    pruneDeployments().catch((err) => {
+      console.warn(`[media] snapshot cleanup skipped: ${(err.stderr || err.message).split('\n')[0]}`);
+    });
+  } else {
+    try {
+      const pruned = await pruneDeployments();
+      if (pruned.removed) message += ` Removed ${pruned.removed} old snapshot(s).`;
+    } catch (err) {
+      console.warn(`[media] snapshot cleanup skipped: ${(err.stderr || err.message).split('\n')[0]}`);
+    }
   }
   return { deployed, message };
 }
 
 const counterDbName = () => `${loadEnvConfig().projectName}-downloads`;
 
-// the D1 database the download counter writes to, created on first publish
-function ensureCounterDb() {
+// the D1 database the download counter writes to, created on first publish and cached locally
+async function ensureCounterDb({ forceCheck = false } = {}) {
   const name = counterDbName();
-  const find = () => JSON.parse(wrangler('d1 list --json')).find((db) => db.name === name);
-  let db = find();
+  const cache = readCfCache();
+  if (!forceCheck && cache.db && cache.db.name === name && cache.db.id) {
+    return cache.db;
+  }
+
+  const find = async () => JSON.parse(await wranglerAsync(['d1', 'list', '--json'])).find((db) => db.name === name);
+  let db = await find();
   if (!db) {
-    wrangler(`d1 create ${name}`);
-    db = find();
+    await wranglerAsync(['d1', 'create', name]);
+    db = await find();
     if (!db) throw new Error(`Created the "${name}" database on Cloudflare but could not find it afterwards.`);
   }
-  wrangler(
-    `d1 execute ${name} --remote --command "CREATE TABLE IF NOT EXISTS counts (key TEXT PRIMARY KEY, n INTEGER NOT NULL DEFAULT 0); CREATE TABLE IF NOT EXISTS notify_log (hour TEXT PRIMARY KEY, sent INTEGER NOT NULL DEFAULT 0)"`
-  );
-  return { name, id: db.uuid };
+  await wranglerAsync([
+    'd1',
+    'execute',
+    name,
+    '--remote',
+    '--command',
+    'CREATE TABLE IF NOT EXISTS counts (key TEXT PRIMARY KEY, n INTEGER NOT NULL DEFAULT 0); CREATE TABLE IF NOT EXISTS notify_log (hour TEXT PRIMARY KEY, sent INTEGER NOT NULL DEFAULT 0)',
+  ]);
+  const info = { name, id: db.uuid };
+  writeCfCache({ db: info });
+  return info;
 }
 
 // value goes in through stdin so it never shows up in a command line or a file
@@ -665,7 +767,7 @@ async function downloadCounts() {
   const live = readJson(dirs().state, []);
   if (!live.some((e) => e.startsWith('counter:'))) return { live: false };
 
-  const out = await wranglerAsync(`d1 execute ${counterDbName()} --remote --json --command "SELECT key, n FROM counts"`);
+  const out = await wranglerAsync(['d1', 'execute', counterDbName(), '--remote', '--json', '--command', 'SELECT key, n FROM counts']);
   const tracks = {};
   const packs = {};
   for (const { key, n } of JSON.parse(out)[0]?.results || []) {
@@ -743,6 +845,8 @@ module.exports = {
   ensureMediaDir,
   hashFile,
   addPreview,
+  addCover,
+  retireCover,
   addMaster,
   masterKey,
   isLoopPath,
@@ -750,6 +854,7 @@ module.exports = {
   retireTracks,
   relPathFromUrl,
   localPreviewFile,
+  localCoverFile,
   checkSources,
   recoverMissingSources,
   describeProblems,

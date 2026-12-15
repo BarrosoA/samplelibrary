@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { Plus, Trash2, HardDriveUpload, Camera, Film, Loader2 } from 'lucide-react';
 import { postJson, postForm, hasDraggedFiles } from './studioUtils';
+import { resolveCoverUrl } from '../../utils/mediaUrl';
 import VideoCoverModal from './VideoCoverModal';
 
 // cover, click-to-edit title and description, and pack actions
@@ -132,7 +133,7 @@ export default function PackHeader({ pack, autoEditTitle, isUploadingAudio, noti
         onClick={() => coverInputRef.current?.click()}
         title="Click or drag & drop image or video here to change cover"
       >
-        <img src={pack.cover} alt={pack.name} className="studio-hero-art" />
+        <img src={resolveCoverUrl(pack.cover)} alt={pack.name} className="studio-hero-art" />
         <div className="studio-cover-overlay">
           {isUploadingCover ? (
             <Loader2 size={18} className="spin-icon" />

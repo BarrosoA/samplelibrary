@@ -1,5 +1,6 @@
 import React from 'react';
 import FadeImage from './FadeImage';
+import { resolveCoverUrl } from '../utils/mediaUrl';
 
 export default function PackCard({ pack, onSelectPack }) {
   const count = pack.tracks ? pack.tracks.length : (pack.trackCount || 0);
@@ -12,7 +13,7 @@ export default function PackCard({ pack, onSelectPack }) {
     >
       <div className="pack-artwork-wrap">
         <FadeImage
-          src={pack.cover}
+          src={resolveCoverUrl(pack.cover)}
           alt={pack.name}
           className="pack-artwork-img"
           loading="lazy"
