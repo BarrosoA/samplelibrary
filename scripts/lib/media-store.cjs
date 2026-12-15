@@ -329,10 +329,63 @@ function linkOrCopy(src, dest) {
   }
 }
 
-function buildStaging(catalogue) {
+async function recoverMasterFromLive(master) {
+  const d = ensureMediaDir();
+  const destDir = path.join(d.deploy, 'm');
+  const urls = partUrls(master.key, master.size);
+  const temps = [];
+  const hash = crypto.createHash('sha256');
+  let totalBytes = 0;
+
+  try {
+    for (let i = 0; i < urls.length; i++) {
+      const res = await fetch(urls[i], { redirect: 'follow' });
+      if (!res.ok) throw new Error(`HTTP ${res.status} for ${urls[i]}`);
+      const buf = Buffer.from(await res.arrayBuffer());
+      totalBytes += buf.length;
+      hash.update(buf);
+      const tmp = path.join(destDir, `${master.key}.${i}.tmp`);
+      fs.writeFileSync(tmp, buf);
+      temps.push({ tmp, final: path.join(destDir, `${master.key}.${i}`) });
+    }
+    if (totalBytes !== master.size || hash.digest('hex').slice(0, 24) !== master.key) {
+      throw new Error(`downloaded bytes did not match ${master.key}`);
+    }
+    for (const { tmp, final } of temps) fs.renameSync(tmp, final);
+    return true;
+  } catch {
+    for (const { tmp } of temps) fs.rmSync(tmp, { force: true });
+    return false;
+  }
+}
+
+async function recoverMissingSources(problems) {
+  const d = dirs();
+  const sources = readJson(d.sources, {});
+  const recovered = [];
+  const remaining = [];
+  let sourcesChanged = false;
+
+  for (const p of problems) {
+    if (p.problem === 'missing' && (await recoverMasterFromLive(p))) {
+      if (sources[p.key]) {
+        delete sources[p.key];
+        sourcesChanged = true;
+      }
+      recovered.push(p);
+    } else {
+      remaining.push(p);
+    }
+  }
+  if (sourcesChanged) writeJson(d.sources, sources);
+  return { recovered, remaining };
+}
+
+async function buildStaging(catalogue) {
   const d = ensureMediaDir();
   const { problems, resolved } = checkSources(catalogue);
-  if (problems.length) throw new Error(`Publish stopped, nothing was uploaded. ${describeProblems(problems)}`);
+  const { recovered, remaining } = problems.length ? await recoverMissingSources(problems) : { recovered: [], remaining: [] };
+  if (remaining.length) throw new Error(`Publish stopped, nothing was uploaded. ${describeProblems(remaining)}`);
 
   fs.rmSync(d.staging, { recursive: true, force: true });
   const mirror = (srcDir, destDir) => {
@@ -350,7 +403,7 @@ function buildStaging(catalogue) {
   fs.mkdirSync(path.join(d.staging, 'meta'), { recursive: true });
   writeJson(path.join(d.staging, 'meta/names.json'), counterNames(catalogue));
   writeJson(path.join(d.staging, '_routes.json'), { version: 1, include: ['/api/*'], exclude: [] });
-  return d.staging;
+  return { staging: d.staging, recovered };
 }
 
 function listDeployFiles(dir, base = dir) {
@@ -516,7 +569,7 @@ function cloudUsage(catalogue) {
   };
 }
 
-function deploy({ catalogue, force = false }) {
+async function deploy({ catalogue, force = false }) {
   const d = ensureMediaDir();
   const { projectName } = loadEnvConfig();
   const snapshot = deploySnapshot(catalogue);
@@ -527,10 +580,13 @@ function deploy({ catalogue, force = false }) {
   if (!force && JSON.stringify(snapshot) === JSON.stringify(previous)) {
     // still catch originals that were deleted or edited since the last upload
     const { problems } = checkSources(catalogue);
+    const { recovered, remaining } = problems.length ? await recoverMissingSources(problems) : { recovered: [], remaining: [] };
+    if (recovered.length) writeJson(d.state, deploySnapshot(catalogue));
     message = 'Media already up to date on Cloudflare.';
-    if (problems.length) message += ` Warning: ${describeProblems(problems)}`;
+    if (recovered.length) message = `Recovered ${recovered.length} missing master(s) from Cloudflare. ${message}`;
+    if (remaining.length) message += ` Warning: ${describeProblems(remaining)}`;
   } else {
-    const staging = buildStaging(catalogue);
+    const { staging, recovered } = await buildStaging(catalogue);
     try {
       ensureProject();
       writePagesConfig(ensureCounterDb());
@@ -538,9 +594,11 @@ function deploy({ catalogue, force = false }) {
     } finally {
       fs.rmSync(staging, { recursive: true, force: true });
     }
-    writeJson(d.state, snapshot);
+    writeJson(d.state, recovered.length ? deploySnapshot(catalogue) : snapshot);
     deployed = true;
-    message = 'Uploaded media to Cloudflare Pages.';
+    message = recovered.length
+      ? `Recovered ${recovered.length} missing master(s) from Cloudflare. Uploaded media to Cloudflare Pages.`
+      : 'Uploaded media to Cloudflare Pages.';
   }
 
   try {
@@ -693,6 +751,7 @@ module.exports = {
   relPathFromUrl,
   localPreviewFile,
   checkSources,
+  recoverMissingSources,
   describeProblems,
   adoptKeptMasters,
   readSources,

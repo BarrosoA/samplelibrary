@@ -671,12 +671,12 @@ async function addTracksToPack(packId, files) {
   return { success: true, tracks: addedTracks, pack };
 }
 
-function publishToGit() {
+async function publishToGit() {
   try {
     const projectRoot = path.resolve(__dirname, '../..');
 
     // media must be live before the catalogue that points at it
-    const mediaResult = media.deploy({ catalogue: loadCatalogue() });
+    const mediaResult = await media.deploy({ catalogue: loadCatalogue() });
 
     const statusBefore = execSync('git status --porcelain', { cwd: projectRoot, encoding: 'utf8' }).trim();
     if (!statusBefore) {

@@ -4,7 +4,7 @@
       "id": "pack-untitled-pack-2290",
       "name": "ego",
       "cover": "/images/custom-pack-untitled-pack-2290-1796163766492.jpg",
-      "trackCount": 2,
+      "trackCount": 3,
       "description": "dark",
       "format": "WAV",
       "license": "Royalty-Free",
@@ -46,6 +46,27 @@
             ]
           },
           "format": "WAV"
+        },
+        {
+          "id": "untitled-pack-2290-3-192",
+          "title": "hot @noluvmusic",
+          "bpm": 132,
+          "key": "-",
+          "instrument": "Master Sample",
+          "duration": 230.18,
+          "peaks": [98,85,93,92,89,100,95,90,83,86,92,97,93,67,67,70,69,69,67,93,88,92,84,80,93,65,6,3,3,3,3,59,36,33,36,35,32,34,20,3,60,29,21,25,28,10,29,4,3,3,71,66,72,70,65,64,62,4,3,57,84,72,83,76,73,88,66,3,3,67,48,47,48,47,47,42,3,3,58,34,4,3,33,5,3,3,3,3,62,3,3,3,3,3,3,3,3,3,3,3],
+          "previewUrl": "https://musicportfolio-3na.pages.dev/p/ea7e9b883fd90de5eb5857f1.opus",
+          "master": {
+            "filename": "hot 132 @noluvmusic.wav",
+            "size": 81208316,
+            "parts": [
+              "https://musicportfolio-3na.pages.dev/m/beb906c1737b0e112acc1c40.0",
+              "https://musicportfolio-3na.pages.dev/m/beb906c1737b0e112acc1c40.1",
+              "https://musicportfolio-3na.pages.dev/m/beb906c1737b0e112acc1c40.2",
+              "https://musicportfolio-3na.pages.dev/m/beb906c1737b0e112acc1c40.3"
+            ]
+          },
+          "format": "WAV"
         }
       ],
       "slug": "ego",
@@ -58,7 +79,7 @@
       "id": "pack-untitled-pack-4952",
       "name": "de azul",
       "cover": "/images/custom-pack-untitled-pack-4952-1796159724453.jpg",
-      "trackCount": 2,
+      "trackCount": 3,
       "description": "",
       "format": "WAV",
       "license": "Royalty-Free",
@@ -98,6 +119,26 @@
             "parts": [
               "https://musicportfolio-3na.pages.dev/m/224b7c19f6bd2ab49d8f6a8f.0",
               "https://musicportfolio-3na.pages.dev/m/224b7c19f6bd2ab49d8f6a8f.1"
+            ]
+          },
+          "format": "WAV"
+        },
+        {
+          "id": "untitled-pack-4952-3-443",
+          "title": "distorted @noluvmusic",
+          "bpm": 70,
+          "key": "C#Maj",
+          "instrument": "Master Sample",
+          "duration": 195.43,
+          "peaks": [55,63,90,97,99,98,89,87,93,75,70,70,69,79,65,72,90,89,100,94,88,88,94,28,13,5,2,1,28,43,84,87,89,88,83,75,90,30,13,5,2,1,29,31,74,70,67,66,70,67,70,69,69,69,68,70,65,67,1,0,0,0,0,29,17,40,24,21,40,30,23,36,0,0,0,0,0,30,9,32,26,20,21,28,18,15,0,0,0,0,0,31,14,64,56,52,52,51,54,48],
+          "previewUrl": "https://musicportfolio-3na.pages.dev/p/00287e9bf37e006f16ff7d0f.opus",
+          "master": {
+            "filename": "distorted 70 C#major @noluvmusic.wav",
+            "size": 51710584,
+            "parts": [
+              "https://musicportfolio-3na.pages.dev/m/ed2c7d6955d415e40c569a98.0",
+              "https://musicportfolio-3na.pages.dev/m/ed2c7d6955d415e40c569a98.1",
+              "https://musicportfolio-3na.pages.dev/m/ed2c7d6955d415e40c569a98.2"
             ]
           },
           "format": "WAV"

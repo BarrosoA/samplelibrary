@@ -210,7 +210,7 @@ const commands = {
   adopt,
   peaks,
   normalize,
-  deploy: () => console.log(media.deploy({ catalogue: manager.loadCatalogue(), force: process.argv.includes('--force') }).message),
+  deploy: async () => console.log((await media.deploy({ catalogue: manager.loadCatalogue(), force: process.argv.includes('--force') })).message),
 };
 
 const cmd = commands[process.argv[2]];
