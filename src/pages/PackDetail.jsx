@@ -1,12 +1,10 @@
 import React, { useEffect, useState } from 'react';
 import { ArrowLeft, Play, Download, FolderArchive, Loader2, Check } from 'lucide-react';
 import PauseIcon from '../components/PauseIcon';
-import { canDownloadTrack, downloadPack, downloadTrack } from '../utils/download';
+import { canDownloadTrack, downloadPack, downloadTrack, formatDownloadSize } from '../utils/download';
 import { getCoverColor } from '../utils/coverColor';
 import { resolveCoverUrl } from '../utils/mediaUrl';
 import FadeImage from '../components/FadeImage';
-
-const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 // desktop-only choice between the blurred cover and a faint colour glow; phones always get the cover
 const BACKDROP_KEY = 'pack-backdrop';
@@ -30,7 +28,9 @@ export default function PackDetail({
 
   const tracks = pack.tracks || [];
   const [downloadStates, setDownloadStates] = useState({});
+  const [downloadProgress, setDownloadProgress] = useState({});
   const [downloadAllState, setDownloadAllState] = useState('idle');
+  const [downloadAllProgress, setDownloadAllProgress] = useState(null);
   const [glowColor, setGlowColor] = useState(null);
   const [internalBackdrop] = useState(readBackdrop);
   const backdrop = parentBackdrop ?? internalBackdrop;
@@ -48,22 +48,31 @@ export default function PackDetail({
     };
   }, [coverUrl]);
 
-  const clearTrackState = (trackId) =>
+  const clearTrackState = (trackId) => {
     setDownloadStates((prev) => {
       const next = { ...prev };
       delete next[trackId];
       return next;
     });
+    setDownloadProgress((prev) => {
+      const next = { ...prev };
+      delete next[trackId];
+      return next;
+    });
+  };
 
   const handleDownloadTrack = async (e, track) => {
     e.stopPropagation();
     if (!canDownloadTrack(track) || downloadStates[track.id]) return;
 
     setDownloadStates((prev) => ({ ...prev, [track.id]: 'loading' }));
+    setDownloadProgress((prev) => ({ ...prev, [track.id]: { loaded: 0, total: track.master?.size || 0, percent: 0 } }));
     try {
-      await Promise.all([downloadTrack(pack, track), wait(2400)]);
+      await downloadTrack(pack, track, (p) => {
+        setDownloadProgress((prev) => ({ ...prev, [track.id]: p }));
+      });
       setDownloadStates((prev) => ({ ...prev, [track.id]: 'done' }));
-      setTimeout(() => clearTrackState(track.id), 1400);
+      setTimeout(() => clearTrackState(track.id), 1800);
     } catch (err) {
       console.error('Download failed:', err);
       clearTrackState(track.id);
@@ -73,14 +82,20 @@ export default function PackDetail({
   const handleDownloadAll = async () => {
     if (downloadAllState !== 'idle' || tracks.length === 0) return;
 
+    const totalBytes = tracks.reduce((sum, t) => sum + (t.master?.size || 0), 0);
     setDownloadAllState('loading');
+    setDownloadAllProgress({ loaded: 0, total: totalBytes, percent: 0 });
     try {
-      await Promise.all([downloadPack(pack), wait(2400)]);
+      await downloadPack(pack, (p) => setDownloadAllProgress(p));
       setDownloadAllState('done');
-      setTimeout(() => setDownloadAllState('idle'), 1400);
+      setTimeout(() => {
+        setDownloadAllState('idle');
+        setDownloadAllProgress(null);
+      }, 1800);
     } catch (err) {
       console.error('Pack download failed:', err);
       setDownloadAllState('idle');
+      setDownloadAllProgress(null);
     }
   };
 
@@ -148,20 +163,33 @@ export default function PackDetail({
 
             <button
               type="button"
-              className={`action-download-zip-btn ${downloadAllState !== 'idle' ? `is-${downloadAllState}` : ''}`}
+              className={`action-download-zip-btn ${downloadAllState !== 'idle' ? `is-${downloadAllState}` : ''} ${downloadAllState === 'loading' && !downloadAllProgress?.loaded ? 'is-indeterminate' : ''}`}
+              style={
+                downloadAllState === 'loading'
+                  ? { '--dl-pct': `${downloadAllProgress?.percent || 0}%` }
+                  : undefined
+              }
               onClick={handleDownloadAll}
               disabled={downloadAllState !== 'idle'}
-              title="Download all samples in this pack"
+              title={
+                downloadAllState === 'loading' && downloadAllProgress?.total
+                  ? `Downloading ${formatDownloadSize(downloadAllProgress.loaded)} of ${formatDownloadSize(downloadAllProgress.total)}`
+                  : 'Download all samples in this pack'
+              }
             >
               {downloadAllState === 'loading' ? (
                 <>
                   <Loader2 size={16} className="spin-icon" />
-                  <span>STARTING...</span>
+                  <span>
+                    {downloadAllProgress?.loaded > 0 && downloadAllProgress?.total > 0
+                      ? `${downloadAllProgress.percent}% · ${formatDownloadSize(downloadAllProgress.loaded)}/${formatDownloadSize(downloadAllProgress.total)}`
+                      : 'STARTING...'}
+                  </span>
                 </>
               ) : downloadAllState === 'done' ? (
                 <>
                   <Check size={16} />
-                  <span>STARTED</span>
+                  <span>DONE</span>
                 </>
               ) : (
                 <>
@@ -256,16 +284,22 @@ export default function PackDetail({
                     onClick={(e) => handleDownloadTrack(e, track)}
                     title={
                       downloadStates[track.id] === 'loading'
-                        ? 'Download starting...'
+                        ? downloadProgress[track.id]?.loaded > 0
+                          ? `Downloading ${formatDownloadSize(downloadProgress[track.id].loaded)} / ${formatDownloadSize(downloadProgress[track.id].total)}`
+                          : 'Download starting...'
                         : downloadStates[track.id] === 'done'
-                        ? 'Download started'
+                        ? 'Download complete'
                         : `Download lossless ${track.format || 'WAV'}`
                     }
                     aria-label={`Download ${track.format || 'WAV'}`}
                     disabled={Boolean(downloadStates[track.id])}
                   >
                     {downloadStates[track.id] === 'loading' ? (
-                      <Loader2 size={18} className="spin-icon" />
+                      downloadProgress[track.id]?.loaded > 0 ? (
+                        <span className="row-download-pct">{downloadProgress[track.id].percent}%</span>
+                      ) : (
+                        <Loader2 size={18} className="spin-icon" />
+                      )
                     ) : downloadStates[track.id] === 'done' ? (
                       <Check size={18} />
                     ) : (
@@ -273,6 +307,13 @@ export default function PackDetail({
                     )}
                   </button>
                 </div>
+                {downloadStates[track.id] === 'loading' && (
+                  <span
+                    className={`row-download-progress ${!downloadProgress[track.id]?.loaded ? 'is-indeterminate' : ''}`}
+                    style={{ width: downloadProgress[track.id]?.loaded > 0 ? `${downloadProgress[track.id].percent}%` : undefined }}
+                    aria-hidden="true"
+                  />
+                )}
               </div>
             );
           })}

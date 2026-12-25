@@ -1,7 +1,7 @@
 import React, { useState, useRef, useEffect, useMemo } from 'react';
 import { Play, Volume2, VolumeX, Download, SkipBack, SkipForward, Loader2, Check } from 'lucide-react';
 import PauseIcon from './PauseIcon';
-import { canDownloadTrack, downloadTrack } from '../utils/download';
+import { canDownloadTrack, downloadTrack, formatDownloadSize } from '../utils/download';
 import { resolveCoverUrl } from '../utils/mediaUrl';
 
 // at least this many pixels per bar (bar + gap), so narrow screens get fewer, merged bars
@@ -74,27 +74,29 @@ export default function AudioPlayer({
   const [volume, setVolume] = useState(readSavedVolume);
   const [isMuted, setIsMuted] = useState(false);
   const [downloadState, setDownloadState] = useState('idle');
+  const [downloadProgress, setDownloadProgress] = useState(null);
 
   useEffect(() => {
     setDownloadState('idle');
+    setDownloadProgress(null);
   }, [currentTrack?.id]);
 
   const handlePlayerDownload = async () => {
     if (!canDownloadTrack(currentTrack) || downloadState !== 'idle') return;
 
     setDownloadState('loading');
+    setDownloadProgress({ loaded: 0, total: currentTrack.master?.size || 0, percent: 0 });
     try {
-      await Promise.all([
-        downloadTrack(currentPack, currentTrack),
-        new Promise((resolve) => setTimeout(resolve, 2400)),
-      ]);
+      await downloadTrack(currentPack, currentTrack, (p) => setDownloadProgress(p));
       setDownloadState('done');
       setTimeout(() => {
         setDownloadState('idle');
-      }, 1400);
+        setDownloadProgress(null);
+      }, 1800);
     } catch (err) {
       console.error('Download failed:', err);
       setDownloadState('idle');
+      setDownloadProgress(null);
     }
   };
 
@@ -220,6 +222,13 @@ export default function AudioPlayer({
 
   return (
     <footer className="audio-player-bar">
+      {downloadState === 'loading' && (
+        <div
+          className={`player-download-progress ${!downloadProgress?.loaded ? 'is-indeterminate' : ''}`}
+          style={{ width: downloadProgress?.loaded > 0 ? `${downloadProgress.percent}%` : undefined }}
+          aria-hidden="true"
+        />
+      )}
       {/* samples always loop */}
       <audio
         ref={audioRef}
@@ -328,15 +337,21 @@ export default function AudioPlayer({
             aria-label={`Download ${currentTrack.format || 'WAV'}`}
             title={
               downloadState === 'loading'
-                ? 'Download starting...'
+                ? downloadProgress?.loaded > 0
+                  ? `Downloading ${formatDownloadSize(downloadProgress.loaded)} / ${formatDownloadSize(downloadProgress.total)}`
+                  : 'Download starting...'
                 : downloadState === 'done'
-                ? 'Download started'
+                ? 'Download complete'
                 : `Download lossless ${currentTrack.format || 'file'}`
             }
             disabled={downloadState !== 'idle'}
           >
             {downloadState === 'loading' ? (
-              <Loader2 size={20} className="spin-icon" />
+              downloadProgress?.loaded > 0 ? (
+                <span className="row-download-pct">{downloadProgress.percent}%</span>
+              ) : (
+                <Loader2 size={20} className="spin-icon" />
+              )
             ) : downloadState === 'done' ? (
               <Check size={20} />
             ) : (

@@ -26,6 +26,7 @@ self.addEventListener('fetch', (event) => {
   event.waitUntil(done);
   event.respondWith(
     handleDownload(url, finish).catch((err) => {
+      postProgress(url.searchParams.get('job'), { done: true, error: err.message });
       finish();
       return new Response(`Download failed: ${err.message}`, { status: 500 });
     })
@@ -97,29 +98,110 @@ function attachmentHeaders(filename, type, length) {
   return headers;
 }
 
-function joinParts(parts, onEndOnce) {
-  let index = 0;
+async function postProgress(jobId, payload) {
+  if (!jobId) return;
+  try {
+    const clients = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
+    for (const client of clients) {
+      client.postMessage({ type: 'dl-progress', jobId, ...payload });
+    }
+  } catch {
+    // progress updates are best-effort
+  }
+}
+
+function createProgressReporter(jobId, total) {
+  let loaded = 0;
+  let lastSent = 0;
+  let finished = false;
+  const send = (extra, force = false) => {
+    if (!jobId) return;
+    const now = Date.now();
+    if (!force && now - lastSent < 100) return;
+    lastSent = now;
+    postProgress(jobId, { loaded, total, ...extra });
+  };
+  return {
+    start() {
+      send({ done: false }, true);
+    },
+    add(bytes) {
+      loaded += bytes;
+      send({ done: false });
+    },
+    done() {
+      if (finished) return;
+      finished = true;
+      if (total > 0) loaded = total;
+      send({ done: true }, true);
+    },
+    fail(err) {
+      if (finished) return;
+      finished = true;
+      send({ done: true, error: err ? err.message : 'Download failed' }, true);
+    },
+  };
+}
+
+const PART_PREFETCH = 3;
+
+function joinParts(parts, onEndOnce, onBytes, onError) {
+  let nextToStart = 0;
   let reader = null;
+  let currentController = null;
   let ended = false;
+  const queue = [];
+
+  const abortQueued = () => {
+    if (currentController) {
+      currentController.abort();
+      currentController = null;
+    }
+    while (queue.length) {
+      queue.shift().controller.abort();
+    }
+  };
+
   const onEnd = () => {
+    abortQueued();
     if (!ended) {
       ended = true;
       onEndOnce();
     }
   };
+
+  const fillQueue = () => {
+    while (nextToStart < parts.length && queue.length + (reader ? 1 : 0) < PART_PREFETCH) {
+      const partNumber = nextToStart + 1;
+      const url = parts[nextToStart++];
+      const controller = new AbortController();
+      // handle rejection here so a prefetched failure never fires an unhandled rejection early
+      const promise = fetch(url, { mode: 'cors', signal: controller.signal }).then(
+        (res) => (res.ok ? { ok: true, res } : { ok: false, err: new Error(`part ${partNumber} returned HTTP ${res.status}`) }),
+        (err) => ({ ok: false, err })
+      );
+      queue.push({ controller, promise });
+    }
+  };
+
   return new ReadableStream({
     async pull(controller) {
       try {
         for (;;) {
           if (!reader) {
-            if (index >= parts.length) {
+            fillQueue();
+            if (queue.length === 0) {
               controller.close();
               onEnd();
               return;
             }
-            const res = await fetch(parts[index++], { mode: 'cors' });
-            if (!res.ok) throw new Error(`part ${index} returned HTTP ${res.status}`);
-            reader = res.body.getReader();
+            const item = queue.shift();
+            currentController = item.controller;
+            const result = await item.promise;
+            currentController = null;
+            if (!result.ok) throw result.err;
+            reader = result.res.body.getReader();
+            fillQueue();
           }
           const { done, value } = await reader.read();
           if (done) {
@@ -127,16 +209,19 @@ function joinParts(parts, onEndOnce) {
             continue;
           }
           controller.enqueue(value);
+          if (onBytes) onBytes(value.byteLength);
           return;
         }
       } catch (err) {
+        if (onError) onError(err);
         onEnd();
         throw err;
       }
     },
     cancel(reason) {
+      if (reader) reader.cancel(reason).catch(() => {});
+      reader = null;
       onEnd();
-      if (reader) reader.cancel(reason);
     },
   });
 }
@@ -198,13 +283,25 @@ function packEntries(pack) {
 
 async function handleDownload(url, finish) {
   const [kind, ...ids] = url.pathname.slice(DL_PREFIX.length).split('/').map(decodeURIComponent);
+  const jobId = url.searchParams.get('job') || '';
   const pack = await loadPack(ids[0]);
 
   if (kind === 't') {
     const track = (pack.tracks || []).find((t) => t.id === ids[1]);
     if (!track || !track.master) throw new Error('sample not found');
+    const reporter = createProgressReporter(jobId, track.master.size || 0);
+    reporter.start();
+    let failed = false;
+    const onDone = () => {
+      if (!failed) reporter.done();
+      finish();
+    };
+    const onErr = (err) => {
+      failed = true;
+      reporter.fail(err);
+    };
     return new Response(
-      joinParts(track.master.parts, finish),
+      joinParts(track.master.parts, onDone, (n) => reporter.add(n), onErr),
       { headers: attachmentHeaders(safeName(track.master.filename), 'audio/wav', track.master.size) }
     );
   }
@@ -212,15 +309,26 @@ async function handleDownload(url, finish) {
   if (kind === 'p') {
     const entries = packEntries(pack);
     if (!entries.length) throw new Error('pack has no downloadable samples');
+    const total = entries.reduce((sum, e) => sum + (e.size || 0), 0);
+    const reporter = createProgressReporter(jobId, total);
+    reporter.start();
     let remaining = entries.length;
+    let failed = false;
     const onEntryEnd = () => {
-      if (--remaining === 0) finish();
+      if (--remaining === 0) {
+        if (!failed) reporter.done();
+        finish();
+      }
+    };
+    const onEntryErr = (err) => {
+      failed = true;
+      reporter.fail(err);
     };
     const files = entries.map((e) => ({
       name: e.name,
       size: e.size,
       lastModified: new Date(),
-      input: joinParts(e.track.master.parts, onEntryEnd),
+      input: joinParts(e.track.master.parts, onEntryEnd, (n) => reporter.add(n), onEntryErr),
     }));
     const zip = downloadZip(files, { metadata: entries.map(({ name, size }) => ({ name, size })) });
     return new Response(zip.body, {

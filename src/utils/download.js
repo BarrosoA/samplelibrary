@@ -41,12 +41,93 @@ function saveBlob(blob, filename) {
   setTimeout(() => URL.revokeObjectURL(url), 60000);
 }
 
-async function fetchMaster(track) {
-  const parts = [];
-  for (const partUrl of track.master.parts) {
-    const res = await fetch(partUrl);
-    if (!res.ok) throw new Error(`HTTP ${res.status}`);
-    parts.push(await res.blob());
+export function formatDownloadSize(bytes) {
+  if (!Number.isFinite(bytes) || bytes <= 0) return '0 MB';
+  if (bytes >= 1024 ** 3) return `${(bytes / 1024 ** 3).toFixed(1)} GB`;
+  return `${Math.round(bytes / 1024 ** 2)} MB`;
+}
+
+function toPercent(loaded, total) {
+  if (!total || total <= 0) return 0;
+  return Math.max(0, Math.min(100, Math.round((loaded / total) * 100)));
+}
+
+function makeJobId() {
+  return `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
+}
+
+// listens for byte progress posted by sw.js; falls back cleanly if an older sw is active
+function trackWorkerDownload(jobId, total, onProgress) {
+  onProgress?.({ loaded: 0, total, percent: 0 });
+  return new Promise((resolve, reject) => {
+    let sawMessage = false;
+    const cleanup = () => {
+      clearTimeout(staleTimer);
+      navigator.serviceWorker.removeEventListener('message', onMessage);
+    };
+    const onMessage = (event) => {
+      const msg = event.data;
+      if (!msg || msg.type !== 'dl-progress' || msg.jobId !== jobId) return;
+      if (!sawMessage) {
+        sawMessage = true;
+        clearTimeout(staleTimer);
+      }
+      const loaded = Number(msg.loaded) || 0;
+      const msgTotal = Number(msg.total) || total;
+      onProgress?.({ loaded, total: msgTotal, percent: toPercent(loaded, msgTotal) });
+      if (msg.done) {
+        cleanup();
+        if (msg.error) reject(new Error(msg.error));
+        else resolve();
+      }
+    };
+    const staleTimer = setTimeout(() => {
+      cleanup();
+      resolve();
+    }, 3500);
+    navigator.serviceWorker.addEventListener('message', onMessage);
+  });
+}
+
+const PART_CONCURRENCY = 4;
+
+async function readResponseBlob(res, onBytes) {
+  if (!res.body || typeof res.body.getReader !== 'function') {
+    const blob = await res.blob();
+    if (onBytes) onBytes(blob.size);
+    return blob;
+  }
+  const reader = res.body.getReader();
+  const chunks = [];
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    chunks.push(value);
+    if (onBytes) onBytes(value.byteLength);
+  }
+  return new Blob(chunks);
+}
+
+async function fetchMaster(track, onBytes) {
+  const urls = track.master.parts;
+  const parts = new Array(urls.length);
+  const controller = new AbortController();
+  let next = 0;
+
+  const worker = async () => {
+    while (next < urls.length) {
+      const idx = next++;
+      const res = await fetch(urls[idx], { signal: controller.signal });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      parts[idx] = await readResponseBlob(res, onBytes);
+    }
+  };
+
+  try {
+    await Promise.all(Array.from({ length: Math.min(PART_CONCURRENCY, urls.length) }, worker));
+  } catch (err) {
+    controller.abort();
+    throw err;
   }
   return new Blob(parts, { type: 'audio/wav' });
 }
@@ -68,33 +149,64 @@ function countDownload(tracks, packId) {
   });
 }
 
-// resolves once the browser has the download (worker path) or the file is saved (fallback path)
-export async function downloadTrack(pack, track) {
+function createThrottledProgress(total, onProgress) {
+  let loaded = 0;
+  let lastSent = 0;
+  return {
+    add(bytes) {
+      loaded += bytes;
+      if (!onProgress) return;
+      const now = Date.now();
+      if (now - lastSent < 80) return;
+      lastSent = now;
+      onProgress({ loaded, total, percent: toPercent(loaded, total) });
+    },
+    done() {
+      onProgress?.({ loaded: total || loaded, total: total || loaded, percent: 100 });
+    },
+  };
+}
+
+// resolves once the download finishes (or after timeout if an older service worker is active)
+export async function downloadTrack(pack, track, onProgress) {
   countDownload([track]);
   if (!hasMaster(track)) {
     triggerDirectDownload(track?.downloadUrl);
     return;
   }
+  const total = track.master.size || 0;
   if (workerReady() && pack) {
-    triggerDirectDownload(`/_dl/t/${encodeURIComponent(pack.id)}/${encodeURIComponent(track.id)}`);
+    const jobId = makeJobId();
+    const wait = trackWorkerDownload(jobId, total, onProgress);
+    triggerDirectDownload(`/_dl/t/${encodeURIComponent(pack.id)}/${encodeURIComponent(track.id)}?job=${encodeURIComponent(jobId)}`);
+    await wait;
     return;
   }
-  saveBlob(await fetchMaster(track), safeName(track.master.filename));
+  const progress = createThrottledProgress(total, onProgress);
+  onProgress?.({ loaded: 0, total, percent: 0 });
+  saveBlob(await fetchMaster(track, (n) => progress.add(n)), safeName(track.master.filename));
+  progress.done();
 }
 
-export async function downloadPack(pack) {
+export async function downloadPack(pack, onProgress) {
   const tracks = (pack.tracks || []).filter(hasMaster);
   countDownload(tracks, pack.id);
   if (tracks.length === 0) {
     (pack.tracks || []).forEach((t, i) => setTimeout(() => triggerDirectDownload(t.downloadUrl), i * 600));
     return;
   }
+  const total = tracks.reduce((sum, t) => sum + (t.master?.size || 0), 0);
   if (workerReady()) {
-    triggerDirectDownload(`/_dl/p/${encodeURIComponent(pack.id)}`);
+    const jobId = makeJobId();
+    const wait = trackWorkerDownload(jobId, total, onProgress);
+    triggerDirectDownload(`/_dl/p/${encodeURIComponent(pack.id)}?job=${encodeURIComponent(jobId)}`);
+    await wait;
     return;
   }
 
   const { downloadZip } = await import('client-zip');
+  const progress = createThrottledProgress(total, onProgress);
+  onProgress?.({ loaded: 0, total, percent: 0 });
   const folder = safeName(pack.name);
   const used = new Set();
   const files = [];
@@ -103,7 +215,8 @@ export async function downloadPack(pack) {
     let name = base;
     for (let n = 2; used.has(name.toLowerCase()); n++) name = base.replace(/(\.[^.]*)?$/, ` (${n})$1`);
     used.add(name.toLowerCase());
-    files.push({ name: `${folder}/${name}`, input: await fetchMaster(t), lastModified: new Date() });
+    files.push({ name: `${folder}/${name}`, input: await fetchMaster(t, (n) => progress.add(n)), lastModified: new Date() });
   }
   saveBlob(await downloadZip(files).blob(), `${folder}.zip`);
+  progress.done();
 }
