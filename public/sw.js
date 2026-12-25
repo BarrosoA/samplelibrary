@@ -141,9 +141,42 @@ function joinParts(parts, onEndOnce) {
   });
 }
 
+function getMediaOrigin(catalogue) {
+  for (const p of catalogue.packs || []) {
+    for (const t of p.tracks || []) {
+      const u = t.previewUrl || (t.master && t.master.parts && t.master.parts[0]);
+      if (typeof u === 'string' && /^https?:\/\//.test(u)) {
+        try {
+          return new URL(u).origin;
+        } catch {
+          // ignore malformed url
+        }
+      }
+    }
+  }
+  return '';
+}
+
+async function fetchCatalogue() {
+  const localRes = await fetch('/tracks.json', { cache: 'no-cache' });
+  const localCat = await localRes.json();
+  const isLocal = ['localhost', '127.0.0.1', '[::1]'].includes(self.location.hostname);
+  if (isLocal) return localCat;
+
+  // match Library.jsx: read live catalogue from cloudflare so newly published packs download without a vercel rebuild
+  const mediaOrigin = getMediaOrigin(localCat);
+  if (!mediaOrigin) return localCat;
+  try {
+    const liveRes = await fetch(`${mediaOrigin}/tracks.json`, { mode: 'cors', cache: 'no-cache' });
+    if (liveRes.ok) return await liveRes.json();
+  } catch {
+    // fall back to vercel's bundled copy
+  }
+  return localCat;
+}
+
 async function loadPack(packId) {
-  const res = await fetch('/tracks.json', { cache: 'no-cache' });
-  const catalogue = await res.json();
+  const catalogue = await fetchCatalogue();
   const pack = (catalogue.packs || []).find((p) => p.id === packId);
   if (!pack) throw new Error('pack not found');
   return pack;
